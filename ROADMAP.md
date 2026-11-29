@@ -19,6 +19,40 @@
 > Then it lives with the project forever, and next time we work together I can
 > read it straight from the repo and pick up exactly where we left off.
 
+
+> 📱 **Latest: Snake & Candy is ready for the App Store.** Upload `snake.html`,
+> the new `privacy.html` and this `ROADMAP.md`. The iPhone app project is in
+> `snake-candy-ios.zip` (not for GitHub Pages — keep it on the Mac).
+
+## 📱 Snake & Candy → App Store
+
+**Changed in `snake.html`** (website and app both get these):
+
+| Change | Why |
+|---|---|
+| Hero skins renamed: Blaze Bot, Storm Hammer, Web Slinger, Big Smash, Sky Guardian, Tiny Titan | Apple rejects Marvel / DC names. Internal keys unchanged, so saved unlocks still work. |
+| ⏸ Pause button in the game | Pausing was Space-bar only, and phones don't have one |
+| Auto-pause when you leave the app | Coming back to a dead snake after a phone call |
+| Vibration on eat, crash, power, win and lose (+ on/off in Settings) | Feels like a phone game, and is a native feature Apple looks for |
+| Notch and home-bar safe areas | Nothing hides under the camera cut-out |
+| No text selection or copy menu on long press | Stray long-presses mid-game |
+| Clear message if you try online play with no internet | It used to sit on "Setting up room…" forever |
+| "Back to KanDe Bros" link hidden inside the app | There's no hub page in the app |
+
+**New `privacy.html`** — Apple needs a privacy-policy link. Fill in the email
+address before uploading.
+
+**`snake-candy-ios.zip`** — the Xcode project (Capacitor 8). Bundle ID
+`com.kandebros.snakecandy`. PeerJS is bundled inside so the app opens offline.
+`APP-STORE-STEPS.md` inside it has every step and all the listing text.
+To update the app after changing `snake.html`: `node copy-game.js
+path/to/snake.html`, then `npx cap sync ios`.
+
+**Tested:** 26 checks on both the website file and the app copy — no
+trademark names on screen, keys unchanged, pause and auto-pause, vibration
+for each event (including player 2 in split screen), the off switch, the
+offline message, the hub link hidden only in the app.
+
 ---
 
 ## 🏷️ The About page

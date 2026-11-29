@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#120a1c">
 <title>Snake & Candy</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <style>
@@ -18,9 +20,15 @@
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     background: radial-gradient(circle at top, #2b1a3f, #120a1c 70%);
     font-family: 'Trebuchet MS', system-ui, sans-serif;
-    color: var(--text); padding: 6px 0 20px;
+    color: var(--text);
+    /* keep clear of the notch, the home bar and rounded corners */
+    padding: calc(6px + env(safe-area-inset-top)) env(safe-area-inset-right)
+             calc(20px + env(safe-area-inset-bottom)) env(safe-area-inset-left);
     -webkit-tap-highlight-color: transparent;
+    /* a long press shouldn't select text or pop up the copy menu mid-game */
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
+  input { -webkit-user-select: text; user-select: text; }
   h1 { margin: 6px 0 2px; font-size: 1.8rem; letter-spacing: 1px; text-shadow: 0 0 12px rgba(255,93,162,0.6); }
   #subtitle { margin: 0 0 10px; opacity: 0.75; font-size: 0.85rem; }
   body.playing h1 { font-size: 1.15rem; margin: 2px 0 0; }
@@ -263,12 +271,13 @@
   }
 
   #bottomRow { display: flex; gap: 10px; justify-content: center; margin-top: 8px; }
-  #btnToggleDpad, #btnQuit {
+  #btnToggleDpad, #btnQuit, #btnPause {
     padding: 6px 16px; font-size: 0.72rem;
     border: 1px solid var(--panel); border-radius: 20px;
     background: transparent; color: var(--text); opacity: 0.55; cursor: pointer;
   }
   #btnQuit { border-color: #7f1d1d; color: #fca5a5; }
+  #btnPause.on { opacity: 1; background: var(--panel); font-weight: bold; }
   #btnQuit.armed {
     opacity: 1; background: #7f1d1d; color: #fff; border-color: #ef4444; font-weight: bold;
   }
@@ -320,7 +329,7 @@
     <button class="menuBtn" id="btnGoSettings">
       <span class="mIcon">⚙️</span><span class="mLabel">SETTINGS</span>
       <span class="mSub">Speed and controls</span></button>
-    <p class="note" style="margin-top:14px !important;">
+    <p class="note" id="hubLink" style="margin-top:14px !important;">
       <a href="index.html" style="color:var(--candy);">← back to KanDe Bros</a></p>
   </div>
 
@@ -373,6 +382,9 @@
       <button class="diff-btn" data-ms="75" data-name="Insane"><span class="emoji">💀</span>Insane</button>
     </div>
     <p class="note">Easy is the gentlest. You can change this any time.</p>
+
+    <p class="fieldLabel">Vibration</p>
+    <button id="btnHaptics" class="secondary">📳 Vibration: ON</button>
 
     <p class="fieldLabel">In-game keys</p>
     <p class="note" style="line-height:1.8 !important;">
@@ -460,6 +472,7 @@
   <div id="hint">Swipe anywhere to steer. <b>Space</b> pauses, <b>R</b> restarts, <b>H</b> = ability.</div>
   <div id="legend">🍬 +10 &nbsp; 🍒 +25 &nbsp; 🍌 shrink &nbsp; ⚡ speed burst &nbsp; ❄️ slows everyone else</div>
   <div id="bottomRow">
+    <button id="btnPause">⏸ Pause</button>
     <button id="btnQuit">✕ Quit</button>
     <button id="btnToggleDpad">Hide buttons</button>
   </div>
@@ -580,25 +593,25 @@
   // ============================================================
   const POINTS_PER_REWARD = 100;
 
-  // NOTE: these names are trademarks of Marvel / DC. Fine for a personal
-  // project; if this ever goes somewhere bigger, change the `name` fields —
-  // nothing else in the code depends on them.
+  // Original names. They used to be Marvel / DC characters, which the App
+  // Store won't accept. The `key`s are unchanged, so saved skins, unlocks and
+  // online play all carry on working.
   // Skins and trails ALTERNATE up the path, so you never wait more than two
   // rewards for a change of kind.
   const SKINS = [
     { key: 'classic',  name: 'Classic',     unlockAt: 0,
       dark: null, light: null, accent: null, badge: 'none', width: 1 },
-    { key: 'ironman',  name: 'Iron Man',    unlockAt: 200,  emoji: '🤖',
+    { key: 'ironman',  name: 'Blaze Bot',   unlockAt: 200,  emoji: '🤖',
       dark: '#b91c1c', light: '#f59e0b', accent: '#fde68a', badge: 'reactor', width: 1 },
-    { key: 'thor',     name: 'Thor',        unlockAt: 400,  emoji: '🔨',
+    { key: 'thor',     name: 'Storm Hammer', unlockAt: 400,  emoji: '🔨',
       dark: '#475569', light: '#e2e8f0', accent: '#60a5fa', badge: 'bolt',    width: 1 },
-    { key: 'spidey',   name: 'Spider-Man',  unlockAt: 600,  emoji: '🕷️',
+    { key: 'spidey',   name: 'Web Slinger', unlockAt: 600,  emoji: '🕷️',
       dark: '#b91c1c', light: '#ef4444', accent: '#1e3a8a', badge: 'web',     width: 1 },
-    { key: 'hulk',     name: 'Hulk',        unlockAt: 800,  emoji: '💚',
+    { key: 'hulk',     name: 'Big Smash',   unlockAt: 800,  emoji: '💚',
       dark: '#15803d', light: '#4ade80', accent: '#7e22ce', badge: 'none',    width: 1.18 },
-    { key: 'superman', name: 'Superman',    unlockAt: 900,  emoji: '🦸',
+    { key: 'superman', name: 'Sky Guardian', unlockAt: 900,  emoji: '🦸',
       dark: '#1d4ed8', light: '#3b82f6', accent: '#dc2626', badge: 'diamond', width: 1 },
-    { key: 'antman',   name: 'Ant-Man',     unlockAt: 1000, emoji: '🐜',
+    { key: 'antman',   name: 'Tiny Titan',  unlockAt: 1000, emoji: '🐜',
       dark: '#7f1d1d', light: '#dc2626', accent: '#111827', badge: 'none',    width: 0.66 },
     // Legendary tier — a long way past everything else.
     { key: 'hacker',   name: 'Hacker',      unlockAt: 3000, emoji: '💻', legendary: true,
@@ -2102,6 +2115,7 @@
   }
 
   function endRound() {
+    try { const me = myPlayer(); if (me) buzz(me.alive ? 'win' : 'lose'); } catch (e) {}
     roundOver = true;
     running = false;
     stopBroadcasting();
@@ -2341,8 +2355,15 @@
   $('btnCopyCode').addEventListener('click', () => {
     if (navigator.clipboard) navigator.clipboard.writeText($('roomCode').textContent).catch(() => {});
   });
-  $('btnHost').addEventListener('click', () => hostRoom());
-  $('btnJoin').addEventListener('click', joinRoom);
+  // Online play needs the internet (and the PeerJS library). Say so plainly
+  // instead of hanging on "Setting up room..." forever.
+  function onlineReady() {
+    if (typeof Peer !== 'undefined' && navigator.onLine !== false) return true;
+    alert('Online play needs an internet connection. Solo, 2-player and bots all work offline.');
+    return false;
+  }
+  $('btnHost').addEventListener('click', () => { if (onlineReady()) hostRoom(); });
+  $('btnJoin').addEventListener('click', () => { if (onlineReady()) joinRoom(); });
   $('btnStartMatch').addEventListener('click', () => {
     if (netRole !== 'host' || lobby.length < 2) return;
     hostBeginMatch();
@@ -2798,6 +2819,96 @@
     if (isArrow) e.preventDefault();
   });
 
+  // ============================================================
+  //  Phone / app touches
+  // ============================================================
+  // Inside the iPhone app, Capacitor's Haptics plugin gives real taps. On a
+  // website there's navigator.vibrate on Android; iPhone Safari has nothing,
+  // so this quietly does nothing there.
+  const isApp = !!(window.Capacitor && window.Capacitor.isNativePlatform &&
+                   window.Capacitor.isNativePlatform());
+  let hapticsOn = true;
+  try { hapticsOn = localStorage.getItem('scHaptics') !== '0'; } catch (e) {}
+  function buzz(kind) {
+    if (!hapticsOn) return;
+    try {
+      const H = isApp && window.Capacitor.Plugins && window.Capacitor.Plugins.Haptics;
+      if (H) {
+        if (kind === 'win')       H.notification({ type: 'SUCCESS' });
+        else if (kind === 'lose') H.notification({ type: 'ERROR' });
+        else H.impact({ style: kind === 'crash' ? 'HEAVY' : kind === 'power' ? 'MEDIUM' : 'LIGHT' });
+        return;
+      }
+      if (navigator.vibrate) navigator.vibrate(
+        kind === 'crash' ? 120 : kind === 'win' ? [40, 60, 40] : kind === 'lose' ? 200 : kind === 'power' ? 35 : 15);
+    } catch (e) {}
+  }
+
+  // Watch the snakes steered on THIS device rather than hooking the game
+  // logic: that way it works the same for solo, split screen, the host and
+  // online guests (who never run movePlayer themselves).
+  let feel = [];
+  function localSnakes() {
+    if (!players.length) return [];
+    if (mode === 'local2') return players.filter(p => !p.isBot).slice(0, 2);
+    const me = myPlayer(); return me ? [me] : [];
+  }
+  function hapticWatch() {
+    const mine = localSnakes();
+    mine.forEach((p, i) => {
+      const was = feel[i];
+      if (was && was.p === p) {
+        if (was.alive && !p.alive) buzz('crash');
+        else if (p.score > was.score) buzz('eat');
+      }
+      feel[i] = { p, alive: p.alive, score: p.score };
+    });
+    feel.length = mine.length;
+  }
+  (function watchLoop() {
+    const tick = () => { if (running) hapticWatch(); else feel = []; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  })();
+  $('btnAbility').addEventListener('click', () => buzz('power'));
+  const hapBtn = $('btnHaptics');
+  const showHap = () => { hapBtn.textContent = '📳 Vibration: ' + (hapticsOn ? 'ON' : 'OFF'); };
+  hapBtn.addEventListener('click', () => {
+    hapticsOn = !hapticsOn;
+    try { localStorage.setItem('scHaptics', hapticsOn ? '1' : '0'); } catch (e) {}
+    showHap(); buzz('power');
+  });
+  showHap();
+
+  // Pause: there was only the Space bar, which a phone doesn't have.
+  const pauseBtn = $('btnPause');
+  function setPausedUI(v) {
+    if (!running || netRole === 'guest' || roundOver) return;
+    paused = v;
+    if (!paused) { const n = nowMs(); players.forEach(p => { p.lastMoveAt = n; }); }
+    refreshPauseBtn();
+  }
+  function refreshPauseBtn() {
+    pauseBtn.classList.toggle('hidden', netRole === 'guest');
+    pauseBtn.classList.toggle('on', !!paused);
+    pauseBtn.textContent = paused ? '▶ Resume' : '⏸ Pause';
+  }
+  pauseBtn.addEventListener('click', e => { e.preventDefault(); setPausedUI(!paused); });
+  setInterval(refreshPauseBtn, 300);   // also picks up Space-bar pauses
+
+  // Leaving the app (home button, a phone call, a notification) pauses a
+  // local game so you don't come back to a dead snake.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && running && !paused && netRole !== 'guest') setPausedUI(true);
+  });
+
+  if (isApp) {
+    const hub = $('hubLink'); if (hub) hub.style.display = 'none';   // no website hub in the app
+    try {
+      const SB = window.Capacitor.Plugins && window.Capacitor.Plugins.StatusBar;
+      if (SB) SB.setStyle({ style: 'DARK' });
+    } catch (e) {}
+  }
+
   // Opening screen set from code rather than trusting the `hidden` classes in
   // the markup. Runs last, because SCREENS is declared further up the file and
   // calling showPanel any earlier hits the temporal dead zone.
@@ -2823,6 +2934,9 @@
     applyDirTo, tryHack, myPlayer, quitGame, HACK_MIN, HACK_MAX, HACK_COOLDOWN_MS,
     setRunning(v) { running = v; }, setRoundOver(v) { roundOver = v; },
     setPaused(v) { paused = v; },
+    buzz, hapticWatch, localSnakes, setPausedUI, onlineReady,
+    get isApp() { return isApp; },
+    get hapticsOn() { return hapticsOn; }, set hapticsOn(v) { hapticsOn = !!v; },
     encodeCell: c => c.y * CELLS + c.x,
     decodeCell: i => ({ x: i % CELLS, y: Math.floor(i / CELLS) }),
     SKINS, skinByKey, TRAILS, trailByKey, PATH, nextLockedReward,
