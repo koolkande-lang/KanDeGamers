@@ -170,7 +170,8 @@
     position:fixed;inset:0;display:none;align-items:center;justify-content:center;
     background:#000;z-index:50;
   }
-  #scare.on{display:flex;animation:shake .12s infinite}
+  #scare.on{display:flex}
+  #scare.hit{animation:shake .09s infinite}
   @keyframes shake{
     0%,100%{transform:translate(0,0) rotate(0deg)} 20%{transform:translate(-11px,7px) rotate(-.7deg)}
     40%{transform:translate(9px,-9px) rotate(.6deg)} 60%{transform:translate(-7px,-6px) rotate(-.4deg)}
@@ -182,7 +183,7 @@
   #scareFlash{
     position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:51;
   }
-  #scare.on #scareFlash{animation:flash .5s ease-out}
+  #scare.hit #scareFlash{animation:flash .5s ease-out}
   @keyframes flash{ 0%{opacity:.95} 12%{opacity:.15} 22%{opacity:.6} 100%{opacity:0} }
 
   #keypad{
@@ -331,6 +332,9 @@
       <p class="lbl">Scare level</p>
       <div class="row" id="scareRow"></div>
       <p class="note" id="scareNote"></p>
+      <p class="lbl">The building</p>
+      <div class="row" id="mapRow"></div>
+      <p class="note" id="mapNote"></p>
       <p class="lbl">Sound</p>
       <div class="row" id="soundRow"></div>
       <p class="lbl">Tape voices</p>
@@ -434,7 +438,7 @@
   //  is a perfect maze so everything inside it is guaranteed reachable, and
   //  each is sealed by one door of its own kind. Generated and checked by
   //  mapgen.js rather than drawn by hand — the hand-drawn one was unplayable.
-  const MAP_SRC = [
+  const CLASSIC_MAP = [
     '#################################',
     '#...........#...........#.......#',
     '########.##.###.###.###.#.#####.#',
@@ -505,7 +509,13 @@
   const zoneOf = y => Math.max(0, Math.min(ZONE_NAMES.length - 1,
     Math.floor((y - 1) / ZONE_H)));
 
-  const H = MAP_SRC.length, W = MAP_SRC[0].length;
+  const H = CLASSIC_MAP.length, W = CLASSIC_MAP[0].length;
+  // The building being played. A new one is carved for every fresh game
+  // (see generateFactory), unless Settings says to use the classic one.
+  let MAP_SRC = CLASSIC_MAP;
+  let mapSeed = 0;
+  let randomMaps = true;
+  try { randomMaps = localStorage.getItem('hushMap') !== 'classic'; } catch (e) {}
   const grid = MAP_SRC.map(r => r.split(''));
 
   const SOLID = new Set(['#', '+', 'E', 'K', 'S', 'I', 's', 'U', 'G', 'P', 'L', 'V']);
@@ -645,6 +655,186 @@
   }
 
   // ============================================================
+  //  A new building every game
+  //
+  //  Every fresh game carves six new floors. The puzzles are the same —
+  //  fuses, generator, Reacher, terminals, code, levers, shutter — but where
+  //  everything is, and the corridors between, are different each time.
+  //  "Try again" after being caught keeps the same building, so your
+  //  progress still means something.
+  //
+  //  The rules that make every building playable (all checked by tests):
+  //    * Each floor is a perfect maze on the odd squares, plus a few loops
+  //      knocked through so you can double back and lose WINK. Every square
+  //      on a floor reaches every other.
+  //    * Floors are joined by exactly one gap in the wall between them — open
+  //      from Reception, then the power door, electric door, keypad door and
+  //      shutter — so nothing is reachable before its door is open.
+  //    * Fixtures (generator, keypad, levers, TVs, terminals, cages, statues)
+  //      are set INTO walls that face exactly one floor square, so each one
+  //      looks out into the room it belongs to and can be reached.
+  //    * Everything a floor needs is on that floor: the code halves and the
+  //      lever note are found before the doors and levers that need them.
+  // ============================================================
+  const FLOOR_PLAN = [
+    { door: null, floor: { '@': 1, T: 1 },               wall: { V: 1, I: 2 } },
+    { door: '.',  floor: { M: 1, f: 3, T: 1, n: 1 },     wall: { G: 1, V: 1 } },
+    { door: '+',  floor: { R: 1, T: 1 },                 wall: { s: 2, V: 1 } },
+    { door: 'E',  floor: { n: 2 },                       wall: { P: 1, V: 1, U: 1 } },
+    { door: 'K',  floor: {},                             wall: { L: 3, U: 1, V: 1, I: 1 } },
+    { door: 'S',  floor: { X: 1 },                       wall: { U: 1, V: 1 } },
+  ];
+
+  function generateFactory(seed) {
+    const rnd = mulberry(seed >>> 0);
+    const ri = n => (rnd() * n) | 0;
+    const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = ri(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    const g = Array.from({ length: H }, () => new Array(W).fill('#'));
+    const DIRS4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const floorOf = y => Math.floor((y - 1) / ZONE_H);
+    const top = z => 1 + z * ZONE_H, bot = z => top(z) + ZONE_H - 2;   // rows inside floor z
+    const open = (x, y) => g[y] && g[y][x] !== undefined && g[y][x] !== '#';
+    const entries = [];                                // where you arrive on each floor
+
+    for (let z = 0; z < FLOOR_PLAN.length; z++) {
+      const y0 = top(z), y1 = bot(z);
+      // perfect maze on the odd squares of this floor
+      const start = [1 + 2 * ri((W - 1) / 2), y0 + 2 * ri((y1 - y0) / 2 + 1)];
+      const seen = new Set([start.join(',')]);
+      const stack = [start];
+      g[start[1]][start[0]] = '.';
+      while (stack.length) {
+        const [x, y] = stack[stack.length - 1];
+        const opts = shuffle(DIRS4.slice()).filter(([dx, dy]) => {
+          const nx = x + dx * 2, ny = y + dy * 2;
+          return nx >= 1 && nx <= W - 2 && ny >= y0 && ny <= y1 && !seen.has(nx + ',' + ny);
+        });
+        if (!opts.length) { stack.pop(); continue; }
+        const [dx, dy] = opts[0];
+        g[y + dy][x + dx] = '.';
+        g[y + dy * 2][x + dx * 2] = '.';
+        seen.add((x + dx * 2) + ',' + (y + dy * 2));
+        stack.push([x + dx * 2, y + dy * 2]);
+      }
+      // knock through a few walls between two corridors, so there are loops
+      const knock = [];
+      for (let y = y0; y <= y1; y++) for (let x = 1; x <= W - 2; x++) {
+        if (g[y][x] !== '#') continue;
+        const horiz = open(x - 1, y) && open(x + 1, y) && !open(x, y - 1) && !open(x, y + 1);
+        const vert  = open(x, y - 1) && open(x, y + 1) && !open(x - 1, y) && !open(x + 1, y);
+        if (horiz || (vert && y - 1 >= y0 && y + 1 <= y1)) knock.push([x, y]);
+      }
+      shuffle(knock).slice(0, 9).forEach(([x, y]) => { g[y][x] = '.'; });
+
+      // the way down from the floor above
+      if (z > 0) {
+        const dx = 1 + 2 * ri((W - 1) / 2);
+        g[y0 - 1][dx] = FLOOR_PLAN[z].door;
+        entries[z] = [dx, y0];
+      }
+    }
+
+    // How far every square on floor z is from where you arrive there.
+    function distances(z, from) {
+      const d = new Map([[from.join(','), 0]]), q = [from];
+      while (q.length) {
+        const [x, y] = q.shift();
+        for (const [dx, dy] of DIRS4) {
+          const nx = x + dx, ny = y + dy, k = nx + ',' + ny;
+          if (d.has(k) || ny < top(z) || ny > bot(z) || !open(nx, ny)) continue;
+          d.set(k, d.get(x + ',' + y) + 1); q.push([nx, ny]);
+        }
+      }
+      return d;
+    }
+
+    for (let z = 0; z < FLOOR_PLAN.length; z++) {
+      const plan = FLOOR_PLAN[z];
+      const y0 = top(z), y1 = bot(z);
+      // Reception has no door in; start somewhere and measure from there.
+      let entry = entries[z];
+      if (!entry) {
+        const cells = [];
+        for (let y = y0; y <= y1; y += 2) for (let x = 1; x <= W - 2; x += 2) cells.push([x, y]);
+        entry = cells[ri(cells.length)];
+      }
+      const dist = distances(z, entry);
+      const nextDoor = entries[z + 1] ? [entries[z + 1][0], y1] : null;   // square under the next door
+      const used = new Set([entry.join(','), nextDoor && nextDoor.join(',')]);
+
+      // ---- things standing on the floor ----
+      // dead ends first (good hiding places for pickups), far ones first
+      const floorCells = [...dist.entries()].map(([k, d]) => {
+        const [x, y] = k.split(',').map(Number);
+        const deg = DIRS4.filter(([dx, dy]) => dist.has((x + dx) + ',' + (y + dy))).length;
+        return { x, y, d, deg };
+      });
+      const want = [];
+      for (const [ch, n] of Object.entries(plan.floor)) for (let i = 0; i < n; i++) want.push(ch);
+      // You start where you arrive. WINK and the way out start as far away
+      // as possible; everything else is spread about, mostly in dead ends.
+      const far = floorCells.slice().sort((a, b) => b.d - a.d);
+      const deadEnds = shuffle(floorCells.filter(c => c.deg === 1 && c.d > 3));
+      const anywhere = shuffle(floorCells.filter(c => c.d > 2));
+      const take = list => list.find(c => !used.has(c.x + ',' + c.y) &&
+        ![...used].some(k => { if (!k) return false; const [ux, uy] = k.split(',').map(Number);
+                                 return Math.abs(ux - c.x) + Math.abs(uy - c.y) < 3; }));
+      for (const ch of want) {
+        let c;
+        if (ch === '@') c = { x: entry[0], y: entry[1] };
+        else if (ch === 'M' || ch === 'X') c = take(far);
+        else c = take(deadEnds) || take(anywhere) || take(far);
+        if (!c) throw new Error('no room for ' + ch + ' on floor ' + z);
+        g[c.y][c.x] = ch;
+        used.add(c.x + ',' + c.y);
+      }
+
+      // ---- things set into the walls ----
+      // a wall square inside this floor that looks onto exactly one floor square
+      const slots = [];
+      for (let y = y0; y <= y1; y++) for (let x = 0; x <= W - 1; x++) {
+        if (g[y][x] !== '#') continue;
+        const faces = DIRS4.filter(([dx, dy]) => {
+          const nx = x + dx, ny = y + dy;
+          return ny >= y0 && ny <= y1 && open(nx, ny);
+        });
+        if (faces.length !== 1) continue;
+        const [fx, fy] = [x + faces[0][0], y + faces[0][1]];
+        // nothing in front of a door, and nothing stood on the square in front
+        if ('@MfnTRX'.includes(g[fy][fx])) continue;
+        slots.push({ x, y, fx, fy, d: dist.get(fx + ',' + fy) || 0 });
+      }
+      shuffle(slots);
+      const wallUsed = [];
+      const wallWant = [];
+      for (const [ch, n] of Object.entries(plan.wall)) for (let i = 0; i < n; i++) wallWant.push(ch);
+      for (const ch of wallWant) {
+        const ok = s => !wallUsed.some(u => Math.abs(u.x - s.x) + Math.abs(u.y - s.y) < 4) &&
+                        // levers are told apart left / middle / right, so no two share a column
+                        !(ch === 'L' && wallUsed.some(u => u.ch === 'L' && Math.abs(u.x - s.x) < 3)) &&
+                        // the generator, keypad and levers shouldn't be right by the door in
+                        !('GPL'.includes(ch) && s.d < 6);
+        // levers must stay in separate columns, even as a last resort
+        const s = slots.find(ok) || (ch !== 'L' && slots[0]);
+        if (!s) throw new Error('no wall for ' + ch + ' on floor ' + z);
+        g[s.y][s.x] = ch;
+        wallUsed.push({ x: s.x, y: s.y, ch });
+        slots.splice(slots.indexOf(s), 1);
+      }
+    }
+    return g.map(r => r.join(''));
+  }
+
+  // Seeds with a known-good building, so a bad seed can never break a game.
+  function newFactory() {
+    for (let tries = 0; tries < 20; tries++) {
+      const seed = (Math.random() * 4294967296) >>> 0;
+      try { return { seed, rows: generateFactory(seed) }; } catch (e) { /* try another */ }
+    }
+    return { seed: 0, rows: CLASSIC_MAP.slice() };
+  }
+
+  // ============================================================
   //  State
   // ============================================================
   let player, monster, state, running = false, lastT = 0, rafId = null;
@@ -758,6 +948,11 @@
 
   function resetLevel(full) {
     worldMode = 'story';
+    // a fresh game gets a fresh building; "try again" keeps this one
+    if (full) {
+      if (randomMaps) { const f = newFactory(); MAP_SRC = f.rows; mapSeed = f.seed; }
+      else { MAP_SRC = CLASSIC_MAP; mapSeed = 0; }
+    }
     // rebuild the map from source so pickups come back
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) grid[y][x] = MAP_SRC[y][x];
     const s = findAll('@')[0], m = findAll('M')[0];
@@ -3513,11 +3708,11 @@
   }
   // The stinger. A shrieking downward sweep, a slam of noise underneath it,
   // and a sub-bass drop you feel more than hear.
-  function screech() {
+  function screech(delay) {
     const a = audio(); if (!a) return;
     const c = cfg();
     const dur = scareLevel === 'mild' ? 0.25 : 0.85;
-    const t = a.currentTime;
+    const t = a.currentTime + (delay || 0);
     const o = a.createOscillator(), n2 = a.createOscillator(), sub = a.createOscillator();
     o.type = 'sawtooth';
     o.frequency.setValueAtTime(1400, t);
@@ -3554,35 +3749,47 @@
   let scaring = false, scareRAF = 0;
 
   // How hard each setting hits. Mild genuinely shows nothing at all.
+  // `ms` is the whole sequence: the eyes in the dark, the lunge, the frenzy
+  // up close, and the screen dying like an old television.
   const SCARE_CFG = {
     mild:      { face: false, ms: 0,    vol: 0.10, lunge: 0,    variants: 0 },
-    spooky:    { face: true,  ms: 1100, vol: 0.30, lunge: 0.75, variants: 3 },
-    tense:     { face: true,  ms: 1500, vol: 0.40, lunge: 0.95, variants: 3 },
-    nightmare: { face: true,  ms: 2100, vol: 0.50, lunge: 1.20, variants: 3 },
+    spooky:    { face: true,  ms: 1900, vol: 0.30, lunge: 0.75, variants: 3 },
+    tense:     { face: true,  ms: 2300, vol: 0.40, lunge: 0.95, variants: 3 },
+    nightmare: { face: true,  ms: 2900, vol: 0.50, lunge: 1.20, variants: 3 },
   };
   const cfg = () => SCARE_CFG[scareLevel] || SCARE_CFG.spooky;
+
+  // Where each stage starts, as a fraction of the whole sequence.
+  //   eyes    two buttons light up in the black, and blink
+  //   lunge   it comes at the camera — fast, with motion smear
+  //   frenzy  right up against the screen: jaw snapping, paws grabbing,
+  //           stuffing flying, the picture tearing
+  //   off     the screen collapses to a line and a dot, like an old TV
+  const SCARE_STAGES = { eyes: 0, lunge: 0.17, frenzy: 0.28, off: 0.87 };
 
   function caught() {
     if (scaring) return;
     scaring = true;
     state.caught++;
     running = false;
-    screech();
     const c = cfg();
-    if (!c.face) { finishScare(); return; }        // Mild: straight to the result
+    if (!c.face) { screech(); finishScare(); return; }   // Mild: straight to the result
+    scareSound(c);
     const el = $('scare');
+    el.classList.remove('hit');
     el.classList.add('on');
     // match the canvas to the screen's shape so the face isn't stretched
     sizeScareCanvas();
-    // pick a different face each time so it can't be shrugged off
+    // pick a different face — and a different way in — each time
     const variant = (Math.random() * c.variants) | 0;
     const t0 = performance.now();
-    // The face rushes at you over the first fifth of a second rather than
-    // simply appearing. That approach is what makes it land.
+    let hit = false;
     const step = () => {
       const t = (performance.now() - t0) / c.ms;
       if (!scaring) return;
-      drawScareFace(variant, Math.min(1, t / 0.18), t);
+      if (!hit && t >= SCARE_STAGES.lunge) { hit = true; el.classList.add('hit'); }
+      if (hit && t >= SCARE_STAGES.off) el.classList.remove('hit');
+      drawScareFace(variant, 0, t);
       if (t >= 1) { finishScare(); return; }
       scareRAF = requestAnimationFrame(step);
     };
@@ -3591,7 +3798,7 @@
 
   function finishScare() {
     cancelAnimationFrame(scareRAF);
-    $('scare').classList.remove('on');
+    $('scare').classList.remove('on', 'hit');
     scaring = false;
     if (state.endless) {
       const secs = Math.round((performance.now() - state.started) / 1000);
@@ -3612,11 +3819,78 @@
        Your progress is kept — the doors you opened stay open.</p>`);
   }
 
+  // The sound, timed to the picture. A heartbeat and a breath in the dark,
+  // dead silence for a beat, the screech on the lunge, the jaw snapping, and
+  // the pop of the set dying at the end.
+  function scareSound(c) {
+    const a = audio(); if (!a) return;
+    const T = c.ms / 1000, t = a.currentTime;
+    const at = f => t + T * f;
+    // two heartbeats while the eyes open
+    [0.02, 0.09].forEach(f => {
+      const o = a.createOscillator(), g = a.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(70, at(f));
+      o.frequency.exponentialRampToValueAtTime(36, at(f) + 0.16);
+      g.gain.setValueAtTime(0.0001, at(f));
+      g.gain.exponentialRampToValueAtTime(0.32 * c.vol / 0.3, at(f) + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, at(f) + 0.22);
+      o.connect(g); g.connect(a.destination); o.start(at(f)); o.stop(at(f) + 0.25);
+    });
+    // a slow intake of breath, right in your ear
+    {
+      const src = noise(a), f = a.createBiquadFilter();
+      f.type = 'bandpass'; f.frequency.value = 520; f.Q.value = 1.1;
+      src.connect(f);
+      const g = a.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.10, at(SCARE_STAGES.lunge) - 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, at(SCARE_STAGES.lunge));
+      f.connect(g); g.connect(a.destination);
+      src.start(t); src.stop(at(SCARE_STAGES.lunge) + 0.02);
+    }
+    // the screech itself, on the lunge
+    screech(T * SCARE_STAGES.lunge);
+    // jaw snaps through the frenzy, in time with the mouth on screen
+    for (let k = 0; ; k++) {
+      const s = at(SCARE_STAGES.frenzy) + k * 0.19;
+      if (s > at(SCARE_STAGES.off) - 0.05) break;
+      const src = noise(a), f = a.createBiquadFilter();
+      f.type = 'bandpass'; f.frequency.value = 1700 + (k % 3) * 400; f.Q.value = 4;
+      src.connect(f);
+      const g = a.createGain();
+      g.gain.setValueAtTime(0.0001, s);
+      g.gain.exponentialRampToValueAtTime(0.22 * c.vol / 0.3, s + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, s + 0.07);
+      f.connect(g); g.connect(a.destination); src.start(s); src.stop(s + 0.08);
+    }
+    // the set dying: a hiss that cuts off, and a pop
+    {
+      const s = at(SCARE_STAGES.off);
+      const src = noise(a), f = a.createBiquadFilter();
+      f.type = 'highpass'; f.frequency.value = 3000;
+      src.connect(f);
+      const g = a.createGain();
+      g.gain.setValueAtTime(0.06, s);
+      g.gain.setValueAtTime(0.0001, at(0.985));
+      f.connect(g); g.connect(a.destination); src.start(s); src.stop(at(0.99));
+      const o = a.createOscillator(), g2 = a.createGain();
+      o.type = 'square'; o.frequency.setValueAtTime(140, at(0.98));
+      o.frequency.exponentialRampToValueAtTime(30, at(0.98) + 0.08);
+      g2.gain.setValueAtTime(0.12, at(0.98));
+      g2.gain.exponentialRampToValueAtTime(0.0001, at(0.98) + 0.1);
+      o.connect(g2); g2.connect(a.destination); o.start(at(0.98)); o.stop(at(0.98) + 0.12);
+    }
+  }
+
   // ------------------------------------------------------------
-  //  The face. Three of them, so it stays unpredictable.
-  //  A stitched-up toy: buttons, seams, a torn grin. Creepy, not gory —
-  //  no blood, no wounds, nothing realistic enough to be nasty.
-  //  `rush` runs 0 to 1 as it charges the screen; `t` runs 0 to 1 overall.
+  //  The scare, drawn. Three faces, and three ways in, so it never lands the
+  //  same way twice:
+  //    0  straight down the middle, head twisting as it comes
+  //    1  drops from the ceiling upside down and flips the right way up
+  //    2  peeks in from the side, freezes, then comes
+  //  A stitched-up toy: buttons, seams, a torn felt grin, stuffing. Creepy,
+  //  not gory — no blood, no wounds, nothing realistic enough to be nasty.
   // ------------------------------------------------------------
   function sizeScareCanvas() {
     const c = $('scareFace');
@@ -3627,100 +3901,371 @@
     c.height = Math.max(240, Math.round(h * k));
   }
 
-  function drawScareFace(variant, rush, t) {
-    const c = $('scareFace'), g = c.getContext('2d');
-    const W = c.width, H = c.height;
-    // the face is laid out on a square and centred, so it never stretches
-    const S = Math.max(W, H);
-    const L = cfg().lunge;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.fillStyle = '#000';
-    g.fillRect(0, 0, W, H);
+  const SCARE_SKIN = [
+    { skin: '#7a2433', seam: '#c9b48a', eye: '#fff3c4', glow: '#ffd36b' },
+    { skin: '#5d4a2e', seam: '#d8c9a4', eye: '#ffe9a8', glow: '#ff9f43' },
+    { skin: '#3f2a44', seam: '#bfb0d0', eye: '#e8f0ff', glow: '#9fd3ff' },
+  ];
 
-    // charge at the camera, then judder
-    const scale = (0.30 + 0.70 * rush) * (1 + L * 0.35) + (rush >= 1 ? Math.sin(t * 90) * 0.02 : 0);
-    const jx = rush >= 1 ? Math.sin(t * 71) * S * 0.02 : 0;
-    const jy = rush >= 1 ? Math.cos(t * 63) * S * 0.02 : 0;
-    g.translate(W / 2 + jx, H / 2 + jy);
-    g.scale(scale, scale);
+  // A cheap, repeatable random so the stuffing and glitches don't flicker
+  // differently every frame where they shouldn't.
+  const srand = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+  // The face, centred on (0, 0), S across. `o.open` is how far the jaw is
+  // open (0..1), `o.spin` turns the pupils, `o.glow` lights the eyes.
+  function scareHead(g, S, v, o) {
+    const C = SCARE_SKIN[v] || SCARE_SKIN[0];
+    g.save();
     g.translate(-S / 2, -S / 2);
 
-    const skin  = ['#7a2433', '#5d4a2e', '#3f2a44'][variant] || '#7a2433';
-    const seam  = ['#c9b48a', '#d8c9a4', '#bfb0d0'][variant] || '#c9b48a';
-    const eyeC  = ['#fff3c4', '#ffe9a8', '#e8f0ff'][variant] || '#fff3c4';
-
     // head
-    g.fillStyle = skin;
+    g.fillStyle = C.skin;
     g.beginPath();
     g.ellipse(S / 2, S * 0.52, S * 0.42, S * 0.47, 0, 0, Math.PI * 2);
     g.fill();
-
     // burlap weave, so it reads as cloth rather than a flat shape
     g.globalAlpha = 0.10; g.fillStyle = '#000';
-    for (let y = S * 0.08; y < S * 0.98; y += 7) g.fillRect(S * 0.09, y, S * 0.82, 2);
+    for (let y = S * 0.08; y < S * 0.98; y += Math.max(4, S * 0.012)) g.fillRect(S * 0.09, y, S * 0.82, Math.max(1, S * 0.003));
     g.globalAlpha = 1;
+    // ears — floppy felt, one torn
+    g.fillStyle = C.skin;
+    g.beginPath(); g.ellipse(S * 0.14, S * 0.16, S * 0.10, S * 0.16, -0.6, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.ellipse(S * 0.86, S * 0.14, S * 0.09, S * 0.13, 0.7, 0, Math.PI * 1.4); g.fill();
 
-    // eyes — huge, mismatched, and they cross as it gets closer
-    const drift = (1 - rush) * S * 0.05;
+    // eyes — huge, mismatched buttons, the pupils spinning
     const eyes = [
-      [S * 0.33 + drift, S * 0.40, S * 0.135, S * 0.12],
-      [S * 0.68 - drift, S * 0.37, S * 0.165, S * 0.15],
+      [S * 0.33, S * 0.40, S * 0.135, S * 0.12],
+      [S * 0.68, S * 0.37, S * 0.165, S * 0.15],
     ];
     for (const [ex, ey, rx, ry] of eyes) {
-      g.fillStyle = eyeC;
+      if (o.glow > 0) {
+        const rg = g.createRadialGradient(ex, ey, rx * 0.2, ex, ey, rx * 2.2);
+        rg.addColorStop(0, C.glow); rg.addColorStop(1, 'rgba(0,0,0,0)');
+        g.globalAlpha = Math.min(1, o.glow) * 0.55;
+        g.fillStyle = rg; g.beginPath(); g.arc(ex, ey, rx * 2.2, 0, Math.PI * 2); g.fill();
+        g.globalAlpha = 1;
+      }
+      g.fillStyle = C.eye;
       g.beginPath(); g.ellipse(ex, ey, rx, ry, 0, 0, Math.PI * 2); g.fill();
+      // button rim
+      g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = Math.max(2, S * 0.01);
+      g.beginPath(); g.ellipse(ex, ey, rx * 0.86, ry * 0.86, 0, 0, Math.PI * 2); g.stroke();
+      const px = ex + Math.cos(o.spin) * rx * 0.22, py = ey + Math.sin(o.spin) * ry * 0.18;
       g.fillStyle = '#100608';
-      const px = ex + Math.sin(t * 24) * rx * 0.16;
-      g.beginPath(); g.ellipse(px, ey, rx * 0.34, ry * 0.40, 0, 0, Math.PI * 2); g.fill();
-      // the cross-stitch through each button
+      g.beginPath(); g.ellipse(px, py, rx * 0.32, ry * 0.38, 0, 0, Math.PI * 2); g.fill();
+      // four button holes, threaded with an X
       g.strokeStyle = '#100608'; g.lineWidth = Math.max(2, S * 0.008);
       g.beginPath();
-      g.moveTo(px - rx * 0.20, ey - ry * 0.22); g.lineTo(px + rx * 0.20, ey + ry * 0.22);
-      g.moveTo(px + rx * 0.20, ey - ry * 0.22); g.lineTo(px - rx * 0.20, ey + ry * 0.22);
+      g.moveTo(px - rx * 0.20, py - ry * 0.22); g.lineTo(px + rx * 0.20, py + ry * 0.22);
+      g.moveTo(px + rx * 0.20, py - ry * 0.22); g.lineTo(px - rx * 0.20, py + ry * 0.22);
       g.stroke();
     }
 
-    // mouth — a torn grin that opens wider the closer it gets
-    const open = 0.35 + 0.65 * rush;
-    const mw = S * 0.30, mh = S * 0.055 + S * 0.16 * open;
+    // mouth — a torn felt grin that snaps open and shut
+    const open = Math.max(0, Math.min(1, o.open));
+    const mw = S * 0.31, mh = S * 0.04 + S * 0.19 * open, my = S * 0.73;
     g.fillStyle = '#140609';
-    g.beginPath(); g.ellipse(S / 2, S * 0.72, mw, mh, 0, 0, Math.PI * 2); g.fill();
-    g.fillStyle = eyeC;
-    const n = 8;
+    g.beginPath(); g.ellipse(S / 2, my, mw, mh, 0, 0, Math.PI * 2); g.fill();
+    // throat — darker in the middle, so it looks deep
+    const tg = g.createRadialGradient(S / 2, my, 0, S / 2, my, mw);
+    tg.addColorStop(0, '#000'); tg.addColorStop(1, 'rgba(20,6,9,0)');
+    g.fillStyle = tg; g.beginPath(); g.ellipse(S / 2, my, mw * 0.8, mh * 0.8, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = C.eye;
+    const n = 9;
     for (let i = 0; i < n; i++) {
-      const tx = S / 2 - mw * 0.88 + i * (mw * 1.76 / n);
-      const th = mh * (0.34 + (i % 2) * 0.16);
+      const tx = S / 2 - mw * 0.9 + i * (mw * 1.8 / n);
+      const th = mh * (0.36 + (i % 2) * 0.18) + S * 0.01;
       g.beginPath();                                   // pointed, like torn felt
-      g.moveTo(tx, S * 0.72 - mh);
-      g.lineTo(tx + mw * 0.16, S * 0.72 - mh);
-      g.lineTo(tx + mw * 0.08, S * 0.72 - mh + th);
+      g.moveTo(tx, my - mh);
+      g.lineTo(tx + mw * 0.15, my - mh);
+      g.lineTo(tx + mw * 0.075, my - mh + th);
       g.closePath(); g.fill();
       g.beginPath();
-      g.moveTo(tx + mw * 0.08, S * 0.72 + mh);
-      g.lineTo(tx + mw * 0.24, S * 0.72 + mh);
-      g.lineTo(tx + mw * 0.16, S * 0.72 + mh - th);
+      g.moveTo(tx + mw * 0.07, my + mh);
+      g.lineTo(tx + mw * 0.22, my + mh);
+      g.lineTo(tx + mw * 0.145, my + mh - th);
       g.closePath(); g.fill();
     }
 
     // seams holding the face together
-    g.strokeStyle = seam; g.lineWidth = Math.max(2, S * 0.009);
+    g.strokeStyle = C.seam; g.lineWidth = Math.max(2, S * 0.009);
     g.beginPath();
     for (let i = 0; i < 9; i++) {
-      const y = S * 0.14 + i * S * 0.085;
+      const y = S * 0.12 + i * S * 0.07;
       g.moveTo(S * 0.50 - S * 0.03, y); g.lineTo(S * 0.50 + S * 0.03, y + S * 0.02);
     }
     for (let i = 0; i < 4; i++) {                       // corner-of-mouth stitches
-      const o = S * 0.30 + i * S * 0.035;
-      g.moveTo(S / 2 - o, S * 0.70); g.lineTo(S / 2 - o - S * 0.025, S * 0.745);
-      g.moveTo(S / 2 + o, S * 0.70); g.lineTo(S / 2 + o + S * 0.025, S * 0.745);
+      const off = S * 0.31 + i * S * 0.035;
+      g.moveTo(S / 2 - off, my - S * 0.02); g.lineTo(S / 2 - off - S * 0.025, my + S * 0.025);
+      g.moveTo(S / 2 + off, my - S * 0.02); g.lineTo(S / 2 + off + S * 0.025, my + S * 0.025);
     }
     g.stroke();
 
+    // stuffing bursting out of the split seam on the forehead
+    if (o.fluff > 0) {
+      g.fillStyle = '#f2ede2';
+      for (let i = 0; i < 7; i++) {
+        const fx = S * (0.44 + srand(i) * 0.12), fy = S * (0.14 + srand(i + 9) * 0.12);
+        const r = S * (0.02 + srand(i + 3) * 0.03) * o.fluff;
+        g.beginPath(); g.arc(fx, fy, r, 0, Math.PI * 2); g.fill();
+      }
+    }
+    g.restore();
+  }
+
+  // A felt paw reaching in from one side of the screen. `side` is -1 / +1,
+  // `reach` 0..1 is how far in it has come, `curl` closes the claws.
+  function scarePaw(g, W, H, v, side, reach, curl) {
+    const C = SCARE_SKIN[v] || SCARE_SKIN[0];
+    const len = Math.max(W, H) * 0.38;     // they grab the edges, not cover the face
+    g.save();
+    g.translate(side < 0 ? 0 : W, H * 0.95);
+    g.scale(-side, 1);                     // always reaching INTO the screen
+    g.rotate(-0.8 - reach * 0.2);
+    g.translate(-len * (1 - reach) * 0.9, 0);
+    // arm — in shadow, darker than the face, with a hard outline
+    g.shadowColor = 'rgba(0,0,0,.8)'; g.shadowBlur = len * 0.08;
+    g.fillStyle = C.skin;
+    g.beginPath();
+    g.moveTo(-len * 0.2, -len * 0.10); g.lineTo(len * 0.85, -len * 0.08);
+    g.lineTo(len * 0.85, len * 0.08); g.lineTo(-len * 0.2, len * 0.12);
+    g.closePath(); g.fill();
+    g.shadowBlur = 0;
+    g.fillStyle = 'rgba(0,0,0,.45)'; g.fill();
+    g.strokeStyle = '#0a0406'; g.lineWidth = Math.max(3, len * 0.02); g.stroke();
+    g.strokeStyle = C.seam; g.lineWidth = Math.max(2, len * 0.012);
+    g.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const x = len * (0.05 + i * 0.1);
+      g.moveTo(x, -len * 0.02); g.lineTo(x + len * 0.03, len * 0.02);
+    }
+    g.stroke();
+    // paw and four stitched felt claws
+    g.fillStyle = C.skin;
+    g.beginPath(); g.ellipse(len * 0.92, 0, len * 0.14, len * 0.16, 0, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(0,0,0,.35)'; g.fill();
+    g.strokeStyle = '#0a0406'; g.stroke();
+    g.fillStyle = C.eye;
+    for (let i = 0; i < 4; i++) {
+      const a = -0.75 + i * 0.5;
+      g.save();
+      g.translate(len * 0.92 + Math.cos(a) * len * 0.13, Math.sin(a) * len * 0.14);
+      g.rotate(a + curl * 0.9);
+      g.beginPath();
+      g.moveTo(0, -len * 0.035); g.lineTo(len * 0.17, 0); g.lineTo(0, len * 0.035);
+      g.closePath(); g.fill();
+      g.strokeStyle = '#0a0406'; g.lineWidth = Math.max(2, len * 0.008); g.stroke();
+      g.restore();
+    }
+    g.restore();
+  }
+
+  // Offscreen buffers for the red / blue split of the picture.
+  let scareBuf = null, scareTint = null;
+  function scareBuffers(W, H) {
+    if (!scareBuf || scareBuf.width !== W || scareBuf.height !== H) {
+      scareBuf = document.createElement('canvas'); scareBuf.width = W; scareBuf.height = H;
+      scareTint = document.createElement('canvas'); scareTint.width = W; scareTint.height = H;
+    }
+    return [scareBuf, scareTint];
+  }
+
+  // Kept with its old name and arguments so the preview page and the tests
+  // still find it. `t` runs 0..1 over the whole sequence; `rush` is unused.
+  function drawScareFace(variant, rush, t) {
+    const c = $('scareFace'), out = c.getContext('2d');
+    const W = c.width, H = c.height;
+    const S = Math.max(W, H);
+    const L = cfg().lunge || 0.75;
+    const st = SCARE_STAGES;
+    const ease = x => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
+    const v = variant | 0;
+
+    out.setTransform(1, 0, 0, 1, 0, 0);
+    out.globalCompositeOperation = 'source-over';
+    out.globalAlpha = 1;
+    out.fillStyle = '#000';
+    out.fillRect(0, 0, W, H);
+
+    // ---- stage 1: two button eyes in the dark ----
+    if (t < st.lunge) {
+      const p = t / st.lunge;
+      // a dying torch: the corridor is only just there
+      const flick = (srand(Math.floor(t * 60)) > 0.75) ? 0.05 : 0.11;
+      const rg = out.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, S * 0.6);
+      rg.addColorStop(0, `rgba(60,45,35,${flick})`); rg.addColorStop(1, 'rgba(0,0,0,0)');
+      out.fillStyle = rg; out.fillRect(0, 0, W, H);
+      // where it is: centre, the ceiling, or the edge of the screen
+      const ex = v === 2 ? W * 0.86 : W / 2, ey = v === 1 ? H * 0.16 : H * 0.44;
+      const gap = S * 0.035, er = S * 0.012 * (0.6 + p);
+      // it blinks once, halfway
+      const blink = Math.abs(p - 0.55) < 0.06 ? 0.15 : 1;
+      const C = SCARE_SKIN[v] || SCARE_SKIN[0];
+      for (const sx of [-1, 1]) {
+        const gx = ex + sx * gap, gr = out.createRadialGradient(gx, ey, 0, gx, ey, er * 5);
+        gr.addColorStop(0, C.glow); gr.addColorStop(1, 'rgba(0,0,0,0)');
+        out.globalAlpha = Math.min(1, p * 1.6);
+        out.fillStyle = gr; out.beginPath(); out.arc(gx, ey, er * 5, 0, Math.PI * 2); out.fill();
+        out.fillStyle = C.eye;
+        out.beginPath(); out.ellipse(gx, ey, er, er * blink, 0, 0, Math.PI * 2); out.fill();
+      }
+      out.globalAlpha = 1;
+      scareGrain(out, W, H, t, 0.10);
+      return;
+    }
+
+    // ---- stage 4: the screen dies ----
+    if (t >= st.off) {
+      const p = (t - st.off) / (1 - st.off);
+      // static first, then it squeezes to a line, then to a dot
+      const h = p < 0.45 ? H * (1 - p / 0.45 * 0.985) : H * 0.015;
+      const w = p < 0.45 ? W : W * Math.max(0.004, 1 - (p - 0.45) / 0.5);
+      const x0 = (W - w) / 2, y0 = (H - h) / 2;
+      out.fillStyle = '#ddd'; out.fillRect(x0, y0, w, h);
+      if (p < 0.45) {
+        for (let i = 0; i < 260; i++) {
+          const y = y0 + srand(i + t * 997) * h;
+          out.fillStyle = srand(i * 3 + t * 331) > 0.5 ? '#111' : '#888';
+          out.fillRect(x0, y, w, Math.max(1, H * 0.004));
+        }
+        // one last frame of it, ghosted in the static
+        out.save();
+        out.globalAlpha = 0.25 * (1 - p / 0.45);
+        out.translate(W / 2, H / 2);
+        scareHead(out, Math.min(W, H) * 1.1, v, { open: 1, spin: t * 30, glow: 1, fluff: 1 });
+        out.restore();
+      }
+      return;
+    }
+
+    // ---- stages 2 and 3: the lunge and the frenzy ----
+    const [buf, tint] = scareBuffers(W, H);
+    const g = buf.getContext('2d');
     g.setTransform(1, 0, 0, 1, 0, 0);
-    // a red pulse over the top at the highest setting
-    if (scareLevel === 'nightmare') {
-      g.fillStyle = `rgba(120,0,0,${0.12 + Math.abs(Math.sin(t * 40)) * 0.16})`;
-      g.fillRect(0, 0, W, H);
+    g.clearRect(0, 0, W, H);
+
+    const lunging = t < st.frenzy;
+    const lp = lunging ? (t - st.lunge) / (st.frenzy - st.lunge) : 1;
+    const fp = lunging ? 0 : (t - st.frenzy) / (st.off - st.frenzy);
+    const now = t * 1000;
+
+    // how big it is, and where it's coming from
+    const M = Math.min(W, H);
+    const size = M * (0.15 + 1.0 * ease(lp)) * (1 + L * 0.15)
+               * (lunging ? 1 : 1 + Math.sin(fp * Math.PI * 7) * 0.035);
+    let cx = W / 2, cy = H / 2 + M * 0.06, rot = 0;
+    if (v === 0) rot = (1 - ease(lp)) * 0.7 + (lunging ? 0 : Math.sin(now / 37) * 0.06);
+    if (v === 1) {                                    // upside down from the ceiling
+      cy = H * (0.05 + 0.49 * ease(lp));
+      rot = Math.PI * (1 - ease(Math.min(1, lp * 1.3)));
+    }
+    if (v === 2) {                                    // round the edge of the screen
+      cx = W * (0.95 - 0.45 * ease(lp));
+      rot = -0.5 * (1 - ease(lp));
+    }
+    // it can't hold still once it's on you
+    const shake = lunging ? 0 : S * 0.02 * L;
+    cx += Math.sin(now / 23) * shake; cy += Math.cos(now / 19) * shake;
+    rot += lunging ? 0 : Math.sin(now / 41) * 0.05 * L;
+
+    const jaw = lunging ? 0.3 + 0.7 * lp : 0.5 + 0.5 * Math.sin(fp * Math.PI * 2 * 5.5 * (1 + L * 0.2));
+    const face = { open: jaw, spin: now / (lunging ? 120 : 45), glow: 1, fluff: lunging ? 0 : Math.min(1, fp * 4) };
+
+    // motion smear on the way in — fading copies at the sizes it just was
+    if (lunging) {
+      for (let k = 3; k >= 1; k--) {
+        g.save();
+        g.globalAlpha = 0.16 * k / 3;
+        const back = ease(Math.max(0, lp - k * 0.09));
+        g.translate(cx, cy); g.rotate(rot * (1 + k * 0.1));
+        scareHead(g, M * (0.15 + 1.0 * back) * (1 + L * 0.15), v, face);
+        g.restore();
+      }
+    }
+    g.save();
+    g.translate(cx, cy); g.rotate(rot);
+    scareHead(g, size, v, face);
+    g.restore();
+
+    // paws come in from both sides and grab at the glass
+    if (!lunging) {
+      const reach = ease(Math.min(1, fp * 3));
+      const curl = 0.5 + 0.5 * Math.sin(fp * Math.PI * 9);
+      scarePaw(g, W, H, v, -1, reach, curl);
+      scarePaw(g, W, H, v, 1, reach * 0.94, 1 - curl);
+      // stuffing flying out at the camera
+      g.fillStyle = '#f2ede2';
+      for (let i = 0; i < 26; i++) {
+        const born = srand(i) * 0.8;
+        const age = fp - born;
+        if (age < 0 || age > 0.35) continue;
+        const k2 = age / 0.35;
+        const ang = srand(i + 50) * Math.PI * 2;
+        const dist = S * 0.08 + k2 * S * 0.7;
+        const r = S * (0.01 + k2 * 0.05) * (0.5 + srand(i + 7));
+        g.globalAlpha = 1 - k2 * 0.6;
+        g.beginPath();
+        g.arc(W / 2 + Math.cos(ang) * dist, H * 0.32 + Math.sin(ang) * dist, r, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+    }
+
+    // ---- composite onto the screen: red/blue split, then tearing ----
+    const split = S * (lunging ? 0.004 + lp * 0.014 : 0.008 + Math.abs(Math.sin(now / 53)) * 0.016) * L;
+    const tg = tint.getContext('2d');
+    for (const [col, dx] of [['#ff0030', -split], ['#00a0ff', split]]) {
+      tg.globalCompositeOperation = 'source-over';
+      tg.clearRect(0, 0, W, H);
+      tg.drawImage(buf, 0, 0);
+      tg.globalCompositeOperation = 'source-in';
+      tg.fillStyle = col; tg.fillRect(0, 0, W, H);
+      out.globalAlpha = 0.55;
+      out.globalCompositeOperation = 'lighter';
+      out.drawImage(tint, dx, 0);
+    }
+    out.globalCompositeOperation = 'source-over';
+    out.globalAlpha = 1;
+    out.drawImage(buf, 0, 0);
+
+    // the picture tears: horizontal slices shoved sideways
+    if (!lunging || lp > 0.7) {
+      const tears = 3 + Math.floor(srand(Math.floor(now / 70)) * 5 * L);
+      for (let i = 0; i < tears; i++) {
+        const seed = Math.floor(now / 70) * 13 + i;
+        const y = srand(seed) * H, h = H * (0.015 + srand(seed + 1) * 0.06);
+        const dx = (srand(seed + 2) - 0.5) * S * 0.12 * L;
+        out.drawImage(c, 0, y, W, h, dx, y, W, h);
+      }
+    }
+
+    // a hard white frame on impact, and a red pulse on Nightmare
+    if (lunging && lp > 0.85) {
+      out.fillStyle = `rgba(255,255,255,${(lp - 0.85) / 0.15 * 0.7})`;
+      out.fillRect(0, 0, W, H);
+    }
+    if (scareLevel === 'nightmare' && !lunging) {
+      out.fillStyle = `rgba(140,0,0,${0.10 + Math.abs(Math.sin(now / 60)) * 0.18})`;
+      out.fillRect(0, 0, W, H);
+    }
+
+    // old-video scanlines and grain over everything — it's a tape, after all
+    scareGrain(out, W, H, t, lunging ? 0.12 : 0.2);
+    // a dark edge that pulses, so the middle feels closer
+    const vg = out.createRadialGradient(W / 2, H / 2, S * 0.25, W / 2, H / 2, S * 0.75);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, `rgba(0,0,0,${0.55 + Math.sin(now / 90) * 0.15})`);
+    out.fillStyle = vg; out.fillRect(0, 0, W, H);
+  }
+
+  function scareGrain(g, W, H, t, amt) {
+    g.fillStyle = `rgba(0,0,0,${amt * 1.6})`;
+    for (let y = 0; y < H; y += 3) g.fillRect(0, y, W, 1);
+    const n = 140;
+    for (let i = 0; i < n; i++) {
+      const x = srand(i + t * 1013) * W, y = srand(i * 7 + t * 701) * H;
+      g.fillStyle = srand(i + t * 59) > 0.5 ? `rgba(255,255,255,${amt})` : `rgba(0,0,0,${amt * 2})`;
+      g.fillRect(x, y, 2, 2);
     }
   }
 
@@ -4091,6 +4636,18 @@
       vr.appendChild(b);
     });
 
+    const mr = $('mapRow'); mr.innerHTML = '';
+    [['random', '🎲 New every game'], ['classic', '🏭 Classic']].forEach(([k, label]) => {
+      const b = document.createElement('button');
+      b.textContent = label; b.dataset.key = k;
+      b.addEventListener('click', () => {
+        randomMaps = k === 'random';
+        try { localStorage.setItem('hushMap', randomMaps ? 'random' : 'classic'); } catch (e) {}
+        refreshSettings();
+      });
+      mr.appendChild(b);
+    });
+
     const s = $('soundRow'); s.innerHTML = '';
     [['on','🔊 On'],['off','🔇 Off']].forEach(([k, label]) => {
       const b = document.createElement('button');
@@ -4110,6 +4667,11 @@
       b.classList.toggle('active', b.dataset.key === (soundOn ? 'on' : 'off')));
     Array.from($('voiceRow').children).forEach(b =>
       b.classList.toggle('active', b.dataset.key === (voicesOn ? 'on' : 'off')));
+    Array.from($('mapRow').children).forEach(b =>
+      b.classList.toggle('active', b.dataset.key === (randomMaps ? 'random' : 'classic')));
+    $('mapNote').textContent = randomMaps
+      ? 'The corridors, and where everything is, change each new game. Being caught keeps the same building.'
+      : 'The same building every time, so you can learn it.';
     const found = SCARES.find(s => s[0] === scareLevel);
     $('scareNote').textContent = found ? found[2] : '';
     $('voiceNote').textContent = canSpeak()
@@ -4247,7 +4809,11 @@
   scheduleFit();
 
   window.__hush = {
-    MAP_SRC, W, H, SOLID, NOTES, CH,
+    get MAP_SRC() { return MAP_SRC; }, W, H, SOLID, NOTES, CH,
+    CLASSIC_MAP, FLOOR_PLAN, generateFactory, newFactory,
+    get mapSeed() { return mapSeed; },
+    get randomMaps() { return randomMaps; }, set randomMaps(v) { randomMaps = !!v; },
+    SCARE_STAGES, scareHead, scarePaw, scareSound,
     setCell, cellsNear, buildChunk, chunkAt, startEndless, huntSpeed,
     castRayDir, makeTextures, allocBuffers, buildShadeTables, shadeSet, shaded, LEVELS,
     sizeView, noteFrameTime, setBig, toggleBig, fitScreen, MAX_PIXELS,
